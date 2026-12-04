@@ -116,12 +116,34 @@ function truncateRedoBranch(): void {
   if (runtime.cursor >= runtime.entries.length) return;
   const dropped = runtime.entries.slice(runtime.cursor);
   runtime.entries = runtime.entries.slice(0, runtime.cursor);
-  dropped.forEach((entry) => releaseEntryResources(entry));
+  dropped.forEach(releaseEntryOrDefer);
 }
+
+/**
+ * Cleanup that failed once and must be retried later.
+ *
+ * These entries are already out of the undo stack, so this queue is their only
+ * remaining owner. Keeping the entry (and its parking id) alive is what makes a
+ * failed disposal retryable instead of a silent leak.
+ */
+const deferredCleanup = new Set<HistoryEntry>();
 
 /** Frees whatever an entry was pinning once it leaves the history. */
 function releaseEntryResources(entry: HistoryEntry): void {
-  if (entry.parkedId) unparkSubtree(entry.parkedId);
+  if (!entry.parkedId) return;
+  unparkSubtree(entry.parkedId);
+  entry.parkedId = null;
+}
+
+/** Releases an entry, or keeps it queued when a resource refuses to dispose. */
+function releaseEntryOrDefer(entry: HistoryEntry): void {
+  try {
+    releaseEntryResources(entry);
+    deferredCleanup.delete(entry);
+  } catch {
+    // The entry remains tracked; a later history cleanup retries it.
+    deferredCleanup.add(entry);
+  }
 }
 
 /**
@@ -166,7 +188,7 @@ export function recordHistory(
   while (runtime.entries.length > runtime.limit) {
     const dropped = runtime.entries.shift();
     if (!dropped) break;
-    releaseEntryResources(dropped);
+    releaseEntryOrDefer(dropped);
     runtime.cursor = Math.max(0, runtime.cursor - 1);
   }
 
@@ -326,12 +348,89 @@ function applySelection(selection: string[] | undefined): void {
   useEditorStore.getState().setSelection(selection.filter((id) => working.registry.has(id)));
 }
 
-/** Clears every step. Called when the working scene is replaced. */
-export function clearHistory(): void {
-  runtime.entries.forEach(releaseEntryResources);
+/** State needed to put the undo stack back after a failed project commit. */
+export interface HistoryCheckpoint {
+  entries: HistoryEntry[];
+  cursor: number;
+  limit: number;
+  counter: number;
+}
+
+/** Captures the undo stack without detaching or releasing anything. */
+export function captureHistoryCheckpoint(): HistoryCheckpoint {
+  return {
+    entries: [...runtime.entries],
+    cursor: runtime.cursor,
+    limit: runtime.limit,
+    counter: runtime.counter,
+  };
+}
+
+/**
+ * Restores a checkpoint after a failed commit.
+ *
+ * Resource retention belongs to the entries themselves and was never dropped:
+ * checkpoints are taken before `detachHistoryEntries`, which only takes the
+ * serialisable entries out of the stack.
+ */
+export function restoreHistoryCheckpoint(checkpoint: HistoryCheckpoint): void {
+  runtime.entries = [...checkpoint.entries];
+  runtime.cursor = checkpoint.cursor;
+  runtime.limit = checkpoint.limit;
+  runtime.counter = checkpoint.counter;
+  publish();
+}
+
+/**
+ * Removes every entry from the undo stack WITHOUT releasing its parked
+ * resources.
+ *
+ * Project load uses this at its commit boundary: clearing the serialisable
+ * stack is reversible, while unparking/disposal is not. Cleanup happens only
+ * after the new scene and store state have been committed.
+ */
+export function detachHistoryEntries(): HistoryEntry[] {
+  const detached = runtime.entries;
   runtime.entries = [];
   runtime.cursor = 0;
   publish();
+  return detached;
+}
+
+/**
+ * Releases resources owned by detached history entries.
+ *
+ * Cleanup is best-effort by design: once the new project is committed, a
+ * resource that cannot be disposed must not turn a successful load into a
+ * rollback against a scene that no longer exists. Failed entries stay in the
+ * deferred queue, and every later cleanup call retries them. The parking entry
+ * also keeps ownership progress, so a retry cannot decrement a retention twice.
+ */
+export function releaseHistoryEntries(entries: HistoryEntry[]): void {
+  for (const entry of entries) deferredCleanup.add(entry);
+  retryPendingHistoryCleanup();
+}
+
+/** Retries cleanup entries whose disposal failed on an earlier attempt. */
+export function retryPendingHistoryCleanup(): void {
+  for (const entry of [...deferredCleanup]) {
+    try {
+      releaseEntryResources(entry);
+      deferredCleanup.delete(entry);
+    } catch {
+      // Still tracked. Do not throw into the committed scene/history flow.
+    }
+  }
+}
+
+/** Test seam: number of history entries still awaiting successful cleanup. */
+export function pendingHistoryCleanupCount(): number {
+  return deferredCleanup.size;
+}
+
+/** Clears every step. Called when the working scene is replaced. */
+export function clearHistory(): void {
+  releaseHistoryEntries(detachHistoryEntries());
 }
 
 /** Changes the entry budget, trimming the oldest entries if needed. */
@@ -341,7 +440,7 @@ export function setHistoryLimit(limit: number): void {
   while (runtime.entries.length > runtime.limit) {
     const dropped = runtime.entries.shift();
     if (!dropped) break;
-    releaseEntryResources(dropped);
+    releaseEntryOrDefer(dropped);
     runtime.cursor = Math.max(0, runtime.cursor - 1);
   }
   publish();

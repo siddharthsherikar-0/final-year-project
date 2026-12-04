@@ -1,4 +1,9 @@
-import { Router } from 'express';
+import {
+  Router,
+  type NextFunction,
+  type Request,
+  type Response,
+} from 'express';
 import bcrypt from 'bcryptjs';
 import jwt from 'jsonwebtoken';
 import { prisma } from './prisma';
@@ -10,7 +15,7 @@ interface AuthRequest extends Request {
   userId?: string;
 }
 
-function authMiddleware(req: AuthRequest, res: Response, next: () => void) {
+function authMiddleware(req: AuthRequest, res: Response, next: NextFunction): void {
   const header = req.headers.authorization;
   if (!header?.startsWith('Bearer ')) {
     res.status(401).json({ error: 'Unauthorized' });
@@ -97,9 +102,9 @@ router.post('/login', async (req, res) => {
   }
 });
 
-router.get('/me', authMiddleware, async (req, res) => {
+router.get('/me', authMiddleware, async (req: AuthRequest, res) => {
   try {
-    const { userId } = req as AuthRequest;
+    const { userId } = req;
     if (!userId) {
       res.status(401).json({ error: 'Unauthorized' });
       return;

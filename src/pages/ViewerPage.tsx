@@ -1,5 +1,6 @@
 import { lazy, Suspense, useEffect } from 'react';
-import { useParams, Link } from 'react-router-dom';
+import { useParams } from 'react-router-dom';
+import { Breadcrumbs } from '@/components/ui/Breadcrumbs';
 import { useModelStore } from '@/stores/useModelStore';
 import { useRecentStore } from '@/stores/useRecentStore';
 import { useViewerStore } from '@/stores/useViewerStore';
@@ -119,17 +120,16 @@ export function ViewerPage() {
   }
 
   return (
-    <div className="flex h-[calc(100dvh-3.5rem)] flex-col">
+    <div className="flex min-h-0 flex-1 flex-col">
       <header className="flex min-h-[52px] shrink-0 items-center gap-3 border-b border-line bg-surface px-3 py-2 sm:px-4">
-        <Link
-          to={`/model/${id}`}
-          className="inline-flex min-h-[40px] shrink-0 items-center gap-1.5 rounded-md px-2 text-sm font-medium text-ink-muted transition-colors hover:bg-interactive hover:text-ink focus-ring"
-        >
-          <svg className="h-4 w-4" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true">
-            <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M15 19l-7-7 7-7" />
-          </svg>
-          <span>Back to Model</span>
-        </Link>
+        <Breadcrumbs
+          markLastCurrent={false}
+          className="shrink-0"
+          items={[
+            { label: 'Gallery', to: '/' },
+            { label: 'Back to Model', to: `/model/${id}` },
+          ]}
+        />
 
         <div className="min-w-0 flex-1">
           <h1 className="truncate font-display text-sm font-semibold text-ink">
@@ -165,7 +165,7 @@ export function ViewerPage() {
         </button>
       </header>
 
-      <main className="min-h-0 flex-1">
+      <div className="flex min-h-0 flex-1 flex-col">
         <Suspense
           fallback={
             <div className="flex h-full items-center justify-center">
@@ -175,6 +175,7 @@ export function ViewerPage() {
         >
           <ModelViewer
             modelUrl={model.fileUrl}
+            modelId={model.id}
             modelName={model.name}
             layout="editor"
             asset={{
@@ -185,7 +186,7 @@ export function ViewerPage() {
             }}
           />
         </Suspense>
-      </main>
+      </div>
     </div>
   );
 }

@@ -1,13 +1,21 @@
 import { forwardRef, useId } from 'react';
 import type { InputHTMLAttributes } from 'react';
+import {
+  CONTROL_BASE_CLASS,
+  CONTROL_BORDER_ERROR,
+  CONTROL_BORDER_IDLE,
+} from './controlClasses';
+import { Field } from './Field';
+import { fieldDescribedBy } from './fieldDescribedBy';
 
 interface InputProps extends InputHTMLAttributes<HTMLInputElement> {
   label?: string;
   error?: string;
+  hint?: string;
 }
 
 export const Input = forwardRef<HTMLInputElement, InputProps>(
-  ({ label, error, className = '', id, ...props }, ref) => {
+  ({ label, error, hint, className = '', id, ...props }, ref) => {
     const generatedId = useId();
     const inputId = id ?? generatedId;
 
@@ -16,33 +24,26 @@ export const Input = forwardRef<HTMLInputElement, InputProps>(
         ref={ref}
         id={inputId}
         aria-invalid={error ? true : undefined}
-        aria-describedby={error ? `${inputId}-error` : undefined}
-        className={`w-full rounded-md border bg-surface px-3 py-2 text-sm text-ink placeholder-ink-faint transition-colors duration-fast focus-ring ${
-          error ? 'border-danger' : 'border-control'
+        aria-describedby={fieldDescribedBy(inputId, { error, hint })}
+        className={`${CONTROL_BASE_CLASS} ${
+          error ? CONTROL_BORDER_ERROR : CONTROL_BORDER_IDLE
         } ${className}`}
         {...props}
       />
     );
 
-    if (!label && !error) return input;
+    if (!label && !error && !hint) return input;
 
     return (
-      <div>
-        {label && (
-          <label
-            htmlFor={inputId}
-            className="mb-1 block text-sm font-medium text-ink-muted"
-          >
-            {label}
-          </label>
-        )}
+      <Field
+        id={inputId}
+        label={label}
+        error={error}
+        hint={hint}
+        required={props.required}
+      >
         {input}
-        {error && (
-          <p id={`${inputId}-error`} role="alert" className="mt-1 text-xs text-danger">
-            {error}
-          </p>
-        )}
-      </div>
+      </Field>
     );
   },
 );

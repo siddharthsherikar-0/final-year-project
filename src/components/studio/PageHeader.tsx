@@ -1,4 +1,5 @@
 import type { ReactNode } from 'react';
+import { Link } from 'react-router-dom';
 
 /**
  * Editorial page header.
@@ -33,7 +34,7 @@ export function PageHeader({
   const Heading = headingLevel === 1 ? 'h1' : 'h2';
 
   return (
-    <div className={testId ? undefined : undefined} data-testid={testId}>
+    <div data-testid={testId}>
       <div className="flex flex-col gap-5 sm:flex-row sm:items-end sm:justify-between">
         <div className="min-w-0">
           {eyebrow && (
@@ -61,7 +62,7 @@ export function PageHeader({
 interface SectionHeaderProps {
   title: string;
   description?: string;
-  href?: string;
+  to?: string;
   linkLabel?: string;
   testId?: string;
 }
@@ -70,7 +71,7 @@ interface SectionHeaderProps {
 export function SectionHeader({
   title,
   description,
-  href,
+  to,
   linkLabel,
   testId,
 }: SectionHeaderProps) {
@@ -88,14 +89,14 @@ export function SectionHeader({
         )}
       </div>
 
-      {href && linkLabel && (
-        <a
-          href={href}
+      {to && linkLabel && (
+        <Link
+          to={to}
           className="shrink-0 rounded-sm text-sm font-medium text-ink-muted underline decoration-line underline-offset-4 transition-colors duration-fast hover:text-ink hover:decoration-ink-faint focus-ring"
         >
           {linkLabel}
           <span aria-hidden="true"> →</span>
-        </a>
+        </Link>
       )}
     </div>
   );

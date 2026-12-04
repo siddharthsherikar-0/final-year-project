@@ -248,7 +248,7 @@ export function DashboardPage() {
               testId="section-recent-uploads"
               title="Your models"
               description="Assets you have published to the gallery."
-              href="/my-models"
+              to="/my-models"
               linkLabel="Manage all"
             />
             {recentUploads.length === 0 ? (
@@ -277,7 +277,7 @@ export function DashboardPage() {
               testId="section-favorites"
               title="Recently saved"
               description="Models you have bookmarked from the gallery."
-              href="/favorites"
+              to="/favorites"
               linkLabel="Open favorites"
             />
             {favoriteModels.length === 0 ? (

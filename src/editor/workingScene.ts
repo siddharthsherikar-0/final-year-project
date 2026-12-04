@@ -139,6 +139,25 @@ export interface WorkingScene {
   readonly materialMap: ReadonlyMap<Material, Material>;
   resolve: (id: string | null | undefined) => Object3D | null;
   /**
+   * Persistent object identity, independent of the per-session registry prefix.
+   *
+   * Imported nodes are addressed by their deterministic source path (`s:0.2`)
+   * and editor-created nodes by a generated `u:` id. A saved project stores this
+   * identity, so reopening it in a NEW working scene resolves the same nodes.
+   */
+  stableIdOf: (object: Object3D | null | undefined) => string | null;
+  /** Returns the stable id, minting one for an editor-created object if needed. */
+  ensureStableId: (object: Object3D) => string;
+  /** Resolves a stable id, but only while the object is still in the live tree. */
+  resolveStable: (stableId: string | null | undefined) => Object3D | null;
+  /**
+   * Stable key for the source material this working material derives from, or
+   * null for a material the editor created. Copy-on-write clones inherit it.
+   */
+  materialSourceKey: (material: Material | null | undefined) => string | null;
+  /** The unmodified working clone of a source material, used as a restore baseline. */
+  sourceMaterial: (sourceKey: string | null | undefined) => Material | null;
+  /**
    * Copy-on-write for geometry. Clones the mesh's geometry into an owned
    * geometry and assigns it, so the shared source geometry is never mutated.
    * Safe to call repeatedly; a mesh keeps its own geometry afterwards.
@@ -199,6 +218,14 @@ export interface WorkingScene {
   /** True when this scene owns (and may dispose) the geometry. */
   ownsGeometry: (geometry: BufferGeometry | null | undefined) => boolean;
   /**
+   * Retries disposal for every owned resource that is no longer used.
+   *
+   * A throwing `dispose()` leaves the resource in its ownership set, so this
+   * sweep (or another targeted release call) can finish the cleanup later.
+   * Returns false when at least one resource still refuses to dispose.
+   */
+  retryUnusedDisposals: () => boolean;
+  /**
    * Holds a detached subtree's resources alive for a bounded period.
    *
    * Undo of a delete re-attaches the SAME Object3D - a rigged or morphed GLTF
@@ -232,10 +259,22 @@ export interface WorkingScene {
    * minting new ids that nothing else (selection, history, panels) knows about.
    */
   adoptObject: (object: Object3D, id: string) => string;
-  /** Registers a newly created object and returns its stable editor id. */
-  registerObject: (object: Object3D) => string;
-  /** Takes ownership of a material the editor itself created. */
-  claimMaterial: <T extends Material>(material: T) => T;
+  /**
+   * Registers a newly created object and returns its session registry id.
+   *
+   * An explicit stable id is accepted when rebuilding a saved object; otherwise
+   * a new `u:` identity is minted.
+   */
+  registerObject: (object: Object3D, stableId?: string) => string;
+  /** Takes ownership of a material the editor itself created or duplicated. */
+  claimMaterial: <T extends Material>(material: T, source?: Material | null) => T;
+  /**
+   * Takes ownership of a material restored from a project.
+   *
+   * Source-backed restores keep the source baseline for Reset and future saves;
+   * editor-created restores are registered as such.
+   */
+  claimRestoredMaterial: <T extends Material>(material: T, sourceKey?: string | null) => T;
   /**
    * Disposes an owned material ONLY when no live mesh slot references it.
    *
@@ -247,7 +286,12 @@ export interface WorkingScene {
   releaseMaterialIfUnused: (material: Material | null | undefined) => boolean;
   /** Drops one registration so the id stops resolving. */
   unregisterObject: (id: string) => void;
-  /** True once `dispose` has run. */
+  /**
+   * True once every owned resource has been disposed.
+   *
+   * A failed `dispose()` leaves this false and keeps the failed resources in
+   * their ownership sets, so another call can resume the teardown.
+   */
   readonly disposed: boolean;
   dispose: () => void;
 }
@@ -420,6 +464,88 @@ export function createWorkingScene(
   const editorMaterials = new Set<Material>();
   const retainers = createRetainers();
 
+  /**
+   * Persistent identity tables.
+   *
+   * A WeakMap keeps identity attached to the object itself, so cloning a node
+   * (duplicate / undo parking) does NOT copy its identity the way userData
+   * would. The Map is the reverse index used by project restore.
+   */
+  const stableIdByObject = new WeakMap<Object3D, string>();
+  const objectByStableId = new Map<string, Object3D>();
+  let generatedStableCounter = 0;
+
+  const isInWorkingTree = (object: Object3D): boolean => {
+    let cursor: Object3D | null = object;
+    while (cursor) {
+      if (cursor === root) return true;
+      cursor = cursor.parent;
+    }
+    return false;
+  };
+
+  const mintStableId = (): string => {
+    const globalCrypto = typeof globalThis !== 'undefined' ? globalThis.crypto : undefined;
+    if (globalCrypto && typeof globalCrypto.randomUUID === 'function') {
+      return `u:${globalCrypto.randomUUID()}`;
+    }
+    generatedStableCounter += 1;
+    return `u:${Date.now().toString(36)}-${generatedStableCounter}`;
+  };
+
+  /**
+   * Binds an identity, never stealing one from a LIVE object.
+   *
+   * A detached object can still hold the id it had before a project load
+   * removed it. Reopening that project must be able to recreate the node with
+   * the same stable id - and a successful load clears the history that could
+   * have parked the old holder. A live holder is a real duplicate and fails.
+   */
+  const bindStableId = (object: Object3D, stableId: string): boolean => {
+    const holder = objectByStableId.get(stableId);
+    if (holder && holder !== object && isInWorkingTree(holder)) return false;
+    const existing = stableIdByObject.get(object);
+    if (existing && existing !== stableId) return false;
+    stableIdByObject.set(object, stableId);
+    objectByStableId.set(stableId, object);
+    return true;
+  };
+
+  const ensureStableId = (object: Object3D): string => {
+    const existing = stableIdByObject.get(object);
+    if (existing) {
+      const holder = objectByStableId.get(existing);
+      // Re-assert an id after a transient restore object borrowed the reverse
+      // mapping. Only a live holder may keep it.
+      if (holder !== object && (!holder || !isInWorkingTree(holder))) {
+        objectByStableId.set(existing, object);
+      }
+      return existing;
+    }
+    const stableId = mintStableId();
+    bindStableId(object, stableId);
+    return stableId;
+  };
+
+  /**
+   * Source-path identities are assigned once, before any editing, from the
+   * freshly cloned source hierarchy. They therefore mean the same thing in every
+   * session for the same asset, regardless of the registry prefix or later
+   * reparenting/renaming.
+   */
+  const assignSourcePaths = (object: Object3D, path: string): void => {
+    bindStableId(object, `s:${path}`);
+    object.children.forEach((child, index) => {
+      assignSourcePaths(child, `${path}.${index}`);
+    });
+  };
+  root.children.forEach((child, index) => assignSourcePaths(child, String(index)));
+  bindStableId(root, 's:root');
+
+  /** Source material baseline keys, assigned in deterministic traversal order. */
+  const materialSourceKeys = new WeakMap<Material, string>();
+  const sourceMaterials = new Map<string, Material>();
+
   root.traverse((object) => {
     if (!isMesh(object)) return;
     const source = object.material;
@@ -432,7 +558,18 @@ export function createWorkingScene(
       : cloneOwnedMaterial(source, materialMap, ownedMaterials, materialSnapshots);
   });
 
-  // Every node gets a stable id, including groups, bones and unnamed objects.
+  // One baseline key per distinct source material, in the deterministic order
+  // the working materials were cloned. A reopened source asset produces the
+  // same order, which is what makes `sourceKey` meaningful across sessions.
+  let sourceMaterialIndex = 0;
+  for (const workingMaterial of new Set(materialMap.values())) {
+    sourceMaterialIndex += 1;
+    const sourceKey = `sm-${sourceMaterialIndex}`;
+    materialSourceKeys.set(workingMaterial, sourceKey);
+    sourceMaterials.set(sourceKey, workingMaterial);
+  }
+
+  // Every node gets a session id, including groups, bones and unnamed objects.
   root.traverse((object) => {
     registry.register(object);
   });
@@ -473,8 +610,11 @@ export function createWorkingScene(
     });
     if (stillUsed) return false;
 
-    ownedGeometries.delete(geometry);
+    // Dispose BEFORE dropping ownership. If the driver throws, the geometry
+    // stays tracked and a later release/sweep can retry instead of leaking it
+    // with no remaining way to reach it.
     geometry.dispose();
+    ownedGeometries.delete(geometry);
     return true;
   };
 
@@ -532,7 +672,21 @@ export function createWorkingScene(
     // also make "dispose the replaced texture" unsafe.
     const owned = target.clone();
     ownedMaterials.add(owned);
-    materialSnapshots.set(owned, captureMaterialSnapshot(owned));
+
+    // A copy-on-write clone is still THE SAME source material as far as the
+    // project document is concerned. Carrying the key forward means a save can
+    // store only this slot's overrides, and a restore clones the source again.
+    const sourceKey = materialSourceKeys.get(target);
+    if (sourceKey) {
+      materialSourceKeys.set(owned, sourceKey);
+      const baseline = sourceMaterials.get(sourceKey);
+      materialSnapshots.set(
+        owned,
+        baseline ? snapshotOf(baseline) : captureMaterialSnapshot(owned),
+      );
+    } else {
+      materialSnapshots.set(owned, captureMaterialSnapshot(owned));
+    }
 
     if (Array.isArray(material)) {
       material[slot] = owned;
@@ -550,9 +704,19 @@ export function createWorkingScene(
     if (retainers.materials.has(material)) return false;
     if (countMaterialUsers(material) > 0) return false;
 
+    // A source baseline is the template every future restore clones. It is part
+    // of the imported scene, not a restored resource, and lives until the scene
+    // itself is disposed. Keeping it also means a copy-on-write clone never has
+    // a dangling sourceKey after its original slot is replaced.
+    const sourceKey = materialSourceKeys.get(material);
+    if (sourceKey && sourceMaterials.get(sourceKey) === material) return false;
+
+    // Keep every bookkeeping entry until disposal succeeds. A failed dispose
+    // must not make the material untraceable.
+    material.dispose();
     ownedMaterials.delete(material);
     materialSnapshots.delete(material);
-    material.dispose();
+    materialSourceKeys.delete(material);
     return true;
   };
 
@@ -587,9 +751,11 @@ export function createWorkingScene(
     });
     if (stillUsed) return false;
 
+    // As with materials, ownership is dropped only after the disposal call
+    // returns. A throw leaves the texture tracked for a later retry.
+    texture.dispose();
     ownedTextures.delete(texture);
     textureRecords.delete(texture);
-    texture.dispose();
     return true;
   };
 
@@ -693,6 +859,51 @@ export function createWorkingScene(
     return texturesById.get(id) ?? null;
   };
 
+  /* --------------------- persistent object identity ----------------------- */
+
+  const stableIdOf = (object: Object3D | null | undefined): string | null => {
+    if (!object) return null;
+    return stableIdByObject.get(object) ?? null;
+  };
+
+  const resolveStable = (stableId: string | null | undefined): Object3D | null => {
+    if (!stableId) return null;
+    const object = objectByStableId.get(stableId) ?? null;
+    if (!object) return null;
+    // A parked/deleted subtree keeps its identity for undo, but it must never
+    // be mistaken for a node the project restore can reattach.
+    return isInWorkingTree(object) ? object : null;
+  };
+
+  const registerWithIdentity = (object: Object3D, stableId?: string): string => {
+    if (stableId) {
+      if (!bindStableId(object, stableId)) {
+        throw new Error(`Stable object id "${stableId}" is already in use`);
+      }
+    } else {
+      ensureStableId(object);
+    }
+    return registry.register(object);
+  };
+
+  const adoptWithIdentity = (object: Object3D, id: string): string => {
+    // Undo restores a parked subtree; its descendants already carry persistent
+    // identities. Ensure every node has one so a later save cannot encounter an
+    // empty id, then restore the session ids captured by the delete operation.
+    object.traverse((child) => ensureStableId(child));
+    return registry.registerAs(object, id);
+  };
+
+  const materialSourceKey = (material: Material | null | undefined): string | null => {
+    if (!material) return null;
+    return materialSourceKeys.get(material) ?? null;
+  };
+
+  const sourceMaterial = (sourceKey: string | null | undefined): Material | null => {
+    if (!sourceKey) return null;
+    return sourceMaterials.get(sourceKey) ?? null;
+  };
+
   /**
    * Parks a detached subtree's resources so `release*IfUnused` cannot dispose
    * something an undo entry still needs. The object itself is owned by the
@@ -724,6 +935,39 @@ export function createWorkingScene(
     if (retainers.release(texture)) releaseTextureIfUnused(texture);
   };
 
+  /**
+   * Retries every still-owned, now-unused resource. Failures are reported but
+   * never thrown: a cleanup sweep must not interrupt the committed scene, and
+   * the resource remains in its ownership set for the next attempt.
+   */
+  const retryUnusedDisposals = (): boolean => {
+    let ok = true;
+
+    for (const texture of [...ownedTextures]) {
+      try {
+        releaseTextureIfUnused(texture);
+      } catch {
+        ok = false;
+      }
+    }
+    for (const material of [...ownedMaterials]) {
+      try {
+        releaseMaterialIfUnused(material);
+      } catch {
+        ok = false;
+      }
+    }
+    for (const geometry of [...ownedGeometries]) {
+      try {
+        releaseGeometryIfUnused(geometry);
+      } catch {
+        ok = false;
+      }
+    }
+
+    return ok;
+  };
+
   return {
     idPrefix,
     root,
@@ -735,6 +979,11 @@ ownedTextures,
       materialSnapshots,
     materialMap,
     resolve: (id) => registry.resolve(id),
+    stableIdOf,
+    ensureStableId,
+    resolveStable,
+    materialSourceKey,
+    sourceMaterial,
     takeOwnershipOfGeometry,
     takeOwnershipOfMaterial,
     countMaterialUsers,
@@ -753,19 +1002,52 @@ ownedTextures,
       return geometry;
     },
     ownsGeometry,
-releaseGeometryIfUnused,
-    registerObject: (object) => registry.register(object),
-    adoptObject: (object, id) => registry.registerAs(object, id),
+    releaseGeometryIfUnused,
+    retryUnusedDisposals,
+    registerObject: registerWithIdentity,
+    adoptObject: adoptWithIdentity,
     retainDetached,
     releaseDetached,
     retainTexture,
     releaseRetainedTexture,
-    claimMaterial: <T extends Material>(material: T) => {
+    claimMaterial: <T extends Material>(material: T, source?: Material | null) => {
+      const alreadyOwned = ownedMaterials.has(material);
       ownedMaterials.add(material);
-      // Everything the editor claims is by definition editor-created: source
-      // materials only ever arrive through `cloneOwnedMaterial`.
+      // A duplicate is editor-created, but it may still derive from a source
+      // material. Carrying the key lets a save preserve fields the inspector
+      // does not expose.
       editorMaterials.add(material);
-      materialSnapshots.set(material, captureMaterialSnapshot(material));
+
+      if (source) {
+        const sourceKey = materialSourceKeys.get(source);
+        if (sourceKey) materialSourceKeys.set(material, sourceKey);
+      }
+
+      if (!alreadyOwned) {
+        const sourceKey = materialSourceKeys.get(material);
+        const baseline = sourceKey ? sourceMaterials.get(sourceKey) : null;
+        materialSnapshots.set(
+          material,
+          baseline ? snapshotOf(baseline) : captureMaterialSnapshot(material),
+        );
+      }
+      return material;
+    },
+    claimRestoredMaterial: <T extends Material>(material: T, sourceKey?: string | null) => {
+      ownedMaterials.add(material);
+      if (sourceKey) {
+        const baseline = sourceMaterials.get(sourceKey);
+        if (!baseline) {
+          throw new Error(`Unknown source material "${sourceKey}"`);
+        }
+        materialSourceKeys.set(material, sourceKey);
+        // Reset must return to what the asset shipped with, not to the values
+        // this particular saved revision happened to have.
+        materialSnapshots.set(material, snapshotOf(baseline));
+      } else {
+        editorMaterials.add(material);
+        materialSnapshots.set(material, captureMaterialSnapshot(material));
+      }
       return material;
     },
     editorMaterials,
@@ -783,28 +1065,63 @@ releaseGeometryIfUnused,
     },
     dispose: () => {
       if (disposed) return;
-      disposed = true;
+
+      // Whole-scene teardown is resumable. Each resource is attempted
+      // independently: one driver failure must not strand every resource after
+      // it. A successful dispose drops only that resource from ownership, while
+      // a failure leaves it tracked for the next `dispose()` call. Nothing is
+      // cleared or detached until the ownership sets are actually empty.
+      let failed = false;
 
       // Textures are disposed FIRST. A material's GPU program references its
       // textures, so releasing textures while materials are still registered
       // would leave the renderer with a program pointing at freed uploads.
-      for (const texture of ownedTextures) texture.dispose();
-      ownedTextures.clear();
+      for (const texture of [...ownedTextures]) {
+        try {
+          texture.dispose();
+        } catch {
+          failed = true;
+          continue;
+        }
+        ownedTextures.delete(texture);
+        textureRecords.delete(texture);
+      }
+
+      for (const material of [...ownedMaterials]) {
+        try {
+          material.dispose();
+        } catch {
+          failed = true;
+          continue;
+        }
+        ownedMaterials.delete(material);
+        materialSnapshots.delete(material);
+        materialSourceKeys.delete(material);
+      }
+
+      for (const geometry of [...ownedGeometries]) {
+        try {
+          geometry.dispose();
+        } catch {
+          failed = true;
+          continue;
+        }
+        ownedGeometries.delete(geometry);
+      }
+
+      if (failed) return;
+
+      disposed = true;
       textureRecords.clear();
-
-      for (const material of ownedMaterials) material.dispose();
-      ownedMaterials.clear();
-
-      for (const geometry of ownedGeometries) geometry.dispose();
-      ownedGeometries.clear();
-
       materialSnapshots.clear();
       editorMaterials.clear();
       materialMap.clear();
+      sourceMaterials.clear();
       materialIds.clear();
       materialsById.clear();
       textureIds.clear();
       texturesById.clear();
+      objectByStableId.clear();
       retainers.clear();
       registry.clear();
 

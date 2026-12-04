@@ -129,8 +129,8 @@ export function Header() {
     .join('');
 
   return (
-    <header className="sticky top-0 z-50 border-b border-line bg-canvas/95 backdrop-blur">
-      <div className="mx-auto flex h-14 max-w-7xl items-center gap-3 px-4 sm:px-6 lg:px-8">
+    <header className="sticky top-0 z-header border-b border-line bg-canvas/95 backdrop-blur">
+      <div className="mx-auto flex h-[var(--app-header-h)] max-w-7xl items-center gap-3 px-4 sm:px-6 lg:px-8">
         <Link
           to="/"
           className="flex shrink-0 items-center rounded-md text-ink transition-opacity hover:opacity-80 focus-ring"
@@ -193,7 +193,7 @@ export function Header() {
                       id="user-menu"
                       role="menu"
                       aria-label="Account"
-                      className="absolute right-0 top-full z-50 mt-2 w-56 overflow-hidden rounded-card border border-control bg-overlay-panel p-1 shadow-lift"
+                      className="absolute right-0 top-full z-header mt-2 w-56 overflow-hidden rounded-card border border-control bg-overlay-panel p-1 shadow-lift"
                     >
                       <div className="border-b border-line px-3 pb-2 pt-2">
                         <p className="truncate text-sm font-medium text-ink">

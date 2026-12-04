@@ -511,7 +511,9 @@ export function duplicateMaterial(
   }
 
   const copy = current.clone();
-  working.claimMaterial(copy);
+  // The duplicate is editor-owned but still derives from the same source
+  // material, so a save can preserve class-specific fields it never exposes.
+  working.claimMaterial(copy, current);
   working.nameEditorMaterial(copy, `${current.name.trim() || 'Material'} Copy`);
 
   if (!setSlotMaterial(mesh, slot, copy)) return { ok: false, error: 'Could not duplicate' };

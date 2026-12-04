@@ -2,6 +2,10 @@ import { Link } from 'react-router-dom';
 import type { ModelMetadata } from '@/types';
 import { Skeleton } from '@/components/ui/Skeleton';
 import { ModelMedia } from '@/components/gallery/ModelMedia';
+import {
+  primaryCtaClass,
+  secondaryCtaClass,
+} from '@/components/ui/buttonVariants';
 
 export interface HeroStats {
   total: number;
@@ -15,12 +19,6 @@ interface HeroProps {
   /** Real gallery assets shown as the hero's visual anchor. */
   featured: ModelMetadata[];
 }
-
-export const primaryCtaClass =
-  'inline-flex items-center justify-center gap-2 rounded-md bg-accent px-5 py-2.5 text-sm font-medium text-on-accent transition-colors duration-base hover:bg-accent-hover focus-ring';
-
-export const secondaryCtaClass =
-  'inline-flex items-center justify-center gap-2 rounded-md border border-line bg-elevated px-5 py-2.5 text-sm font-medium text-ink transition-colors duration-base hover:bg-interactive focus-ring';
 
 export function Hero({ stats, isLoading, featured }: HeroProps) {
   const items = [

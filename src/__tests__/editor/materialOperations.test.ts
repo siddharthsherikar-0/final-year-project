@@ -231,7 +231,12 @@ describe('material copy-on-write', () => {
     scene.add(a);
     const working = createWorkingScene(scene, { idPrefix: 't' });
     const workingMesh = firstMesh(working);
-    const material = workingMesh.material as Material;
+    // Use an editor-owned material for this liveness test. Source baselines are
+    // deliberately retained while a copy-on-write clone derives from them, which
+    // is covered separately in workingScene.test.ts.
+    const material = new MeshStandardMaterial();
+    working.claimMaterial(material);
+    workingMesh.material = material;
 
     // Force a clone even though the material is exclusive, by sharing it with a
     // second mesh that is then removed.

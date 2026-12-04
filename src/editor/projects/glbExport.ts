@@ -59,7 +59,7 @@ export function resetExporterCache(): void {
 /** Marks editor-only helper objects so they can be excluded from an export. */
 const EDITOR_HELPER_KEY = '__studioEditorHelper';
 
-function isEditorHelper(object: Object3D): boolean {
+export function isEditorHelper(object: Object3D): boolean {
   const bag = object as unknown as Record<string, unknown>;
   // Line objects are the selection outline and any import-time wireframe aid;
   // neither is model geometry the user asked to export.

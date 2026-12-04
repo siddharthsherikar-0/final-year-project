@@ -269,6 +269,13 @@ interface ParkedEntry {
   textures: Texture[];
   /** The top-level ids that were actually detached (refusals excluded). */
   detached: string[];
+  /**
+   * Cleanup progress. A retention is marked released BEFORE its release call,
+   * because the retention counter is dropped before disposal can throw. Retrying
+   * must not decrement it twice.
+   */
+  releasedTextures: Set<Texture>;
+  releasedRoots: Set<Object3D>;
 }
 
 const parkingLot = new Map<string, ParkedEntry>();
@@ -332,7 +339,16 @@ export function detachObjects(working: WorkingScene, objectIds: string[]): Detac
   });
 
   if (roots.length > 0) {
-    parkingLot.set(parkedId, { working, objects, roots, placements, textures: [], detached });
+    parkingLot.set(parkedId, {
+      working,
+      objects,
+      roots,
+      placements,
+      textures: [],
+      detached,
+      releasedTextures: new Set(),
+      releasedRoots: new Set(),
+    });
     // Prune AFTER detaching so the removed subtree stops resolving.
     working.registry.prune(working.root);
   }
@@ -383,13 +399,57 @@ export function retainParkedTexture(parkedId: string, texture: Texture): void {
   entry.working.retainTexture(texture);
 }
 
-/** Releases a parked entry and everything it was holding alive. */
+/**
+ * Releases a parked entry and everything it was holding alive.
+ *
+ * Resumable by design: a throwing `dispose()` leaves the parking entry in
+ * place. Progress is recorded per retention before the release call, because
+ * the retention itself is dropped before disposal can fail. A later call skips
+ * already-dropped retentions and retries the resources that remain owned.
+ */
 export function unparkSubtree(parkedId: string): void {
   const entry = parkingLot.get(parkedId);
   if (!entry) return;
+
+  let failure: unknown = null;
+
+  for (const texture of entry.textures) {
+    if (entry.releasedTextures.has(texture)) continue;
+    entry.releasedTextures.add(texture);
+    try {
+      entry.working.releaseRetainedTexture(texture);
+    } catch (error) {
+      failure = error;
+      break;
+    }
+  }
+
+  if (!failure) {
+    for (const object of entry.roots) {
+      if (entry.releasedRoots.has(object)) continue;
+      entry.releasedRoots.add(object);
+      try {
+        entry.working.releaseDetached(object);
+      } catch (error) {
+        failure = error;
+        break;
+      }
+    }
+  }
+
+  if (failure) {
+    throw failure instanceof Error
+      ? failure
+      : new Error('Could not release a parked resource.');
+  }
+
+  // Every retention has now been dropped. A previous attempt may have failed
+  // during disposal; sweep the ownership sets before declaring cleanup done.
+  if (!entry.working.retryUnusedDisposals()) {
+    throw new Error('Could not release every parked resource.');
+  }
+
   parkingLot.delete(parkedId);
-  entry.textures.forEach((texture) => entry.working.releaseRetainedTexture(texture));
-  entry.roots.forEach((object) => entry.working.releaseDetached(object));
 }
 
 /** True when `parkedId` currently holds a subtree (used by tests). */

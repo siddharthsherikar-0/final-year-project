@@ -10,6 +10,8 @@
     "preview": "vite preview",
     "lint": "eslint . --report-unused-disable-directives --max-warnings 0",
     "typecheck": "tsc --noEmit",
+    "typecheck:server": "tsc --noEmit --project tsconfig.server.json",
+    "check:tokens": "node scripts/check-design-tokens.mjs",
     "test": "vitest",
     "test:run": "vitest run",
     "server": "tsx server/index.ts",

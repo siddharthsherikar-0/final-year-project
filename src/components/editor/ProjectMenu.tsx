@@ -29,7 +29,11 @@ function formatSavedAt(timestamp: number): string {
   return `${Math.floor(hours / 24)}d ago`;
 }
 
-export function ProjectMenu() {
+export interface ProjectMenuProps {
+  source?: import('@/editor/projects/projectFormat').ProjectDocument['source'];
+}
+
+export function ProjectMenu({ source = null }: ProjectMenuProps) {
   const projectId = useEditorStore((s) => s.projectId);
   const projectName = useEditorStore((s) => s.projectName);
   const isDirty = useEditorStore((s) => s.isDirty);
@@ -131,7 +135,7 @@ export function ProjectMenu() {
     }
     const trimmed = name.trim() || label;
     setBusy(true);
-    const result = await saveProjectAction(trimmed, asNew ? null : projectId, null);
+    const result = await saveProjectAction(trimmed, asNew ? null : projectId, source);
     setBusy(false);
     if (result.ok) {
       setName('');
@@ -143,8 +147,14 @@ export function ProjectMenu() {
   };
 
   const runOpen = async (id: string) => {
+    if (useEditorStore.getState().isDirty && !window.confirm('You have unsaved changes. Open this project and discard them?')) {
+      return;
+    }
     setBusy(true);
-    const result = await openProjectAction(id);
+    // Pass the model currently open so a project saved from a DIFFERENT model is
+    // rejected before any scene mutation. Stable path ids alone would otherwise
+    // happily map onto the wrong asset.
+    const result = await openProjectAction(id, source);
     setBusy(false);
     if (result.ok) {
       setOpen(false);

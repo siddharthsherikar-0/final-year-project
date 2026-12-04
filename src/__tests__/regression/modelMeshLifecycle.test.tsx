@@ -235,4 +235,33 @@ describe('Phase I model loading and mesh lifecycle regressions', () => {
     clipActionSpy.mockRestore();
     stopAllSpy.mockRestore();
   });
+
+  it('retries a failed whole-scene disposal during viewer teardown', () => {
+    const { source } = makeSourceScene();
+    loaderHolder.scene = source;
+    loaderHolder.animations = [];
+
+    const { unmount } = render(<ModelMesh modelUrl="/models/dispose-retry.glb" />);
+    const working = getEditorWorkingScene();
+    expect(working).not.toBeNull();
+
+    const workingMesh = working!.root.children[0] as Mesh;
+    const material = workingMesh.material as MeshBasicMaterial;
+    const dispose = vi
+      .spyOn(material, 'dispose')
+      .mockImplementationOnce(() => {
+        throw new Error('working material dispose failed');
+      });
+
+    unmount();
+
+    // ModelMesh keeps the partially disposed scene reachable and retries once;
+    // the one-shot failure clears and the retry completes the teardown.
+    expect(dispose).toHaveBeenCalledTimes(2);
+    expect(working!.disposed).toBe(true);
+    expect(working!.ownedMaterials.size).toBe(0);
+    expect(getEditorWorkingScene()).toBeNull();
+
+    dispose.mockRestore();
+  });
 });

@@ -5,6 +5,7 @@ import { useAuthStore } from '@/stores/useAuthStore';
 import { useFilterStore } from '@/stores/useFilterStore';
 import { useRecentStore } from '@/stores/useRecentStore';
 import { Badge } from '@/components/ui/Badge';
+import { Breadcrumbs } from '@/components/ui/Breadcrumbs';
 import { Button } from '@/components/ui/Button';
 import { EmptyState } from '@/components/ui/EmptyState';
 import { Skeleton } from '@/components/ui/Skeleton';
@@ -14,7 +15,7 @@ import { loadModelViewer } from '@/components/viewer/lazyModelViewer';
 const ModelViewer = lazy(loadModelViewer);
 import { categoryLabel } from '@/config/categories';
 import { formatFileSize, formatDate } from '@/utils/format';
-import { primaryCtaClass, secondaryCtaClass } from '@/components/landing/Hero';
+import { primaryCtaClass, secondaryCtaClass } from '@/components/ui/buttonVariants';
 import { CARD_RELATED_GRID_CLASS } from '@/components/ui/cardLayout';
 
 type Phase = 'loading' | 'ready' | 'error';
@@ -199,29 +200,16 @@ export function ModelDetailPage() {
         </div>
 
         <div className="relative mx-auto max-w-7xl px-4 py-8 sm:px-6 sm:py-10 lg:px-8">
-          <nav aria-label="Breadcrumb" className="flex flex-wrap items-center gap-2 text-sm">
-            <Link
-              to={galleryTo}
-              className="rounded-sm text-ink-muted transition-colors hover:text-ink focus-ring"
-            >
-              Gallery
-            </Link>
-            <span aria-hidden="true" className="text-ink-faint">
-              /
-            </span>
-            <Link
-              to={`/?category=${model.category}#gallery`}
-              className="rounded-sm text-ink-muted transition-colors hover:text-ink focus-ring"
-            >
-              {categoryLabel(model.category)}
-            </Link>
-            <span aria-hidden="true" className="text-ink-faint">
-              /
-            </span>
-            <span className="text-ink-faint" aria-current="page">
-              {model.name}
-            </span>
-          </nav>
+          <Breadcrumbs
+            items={[
+              { label: 'Gallery', to: galleryTo },
+              {
+                label: categoryLabel(model.category),
+                to: `/?category=${model.category}#gallery`,
+              },
+              { label: model.name },
+            ]}
+          />
 
           {/* Identity first: the title names the asset before any chrome. */}
           <h1 className="mt-4 break-words font-display text-title font-bold text-ink">

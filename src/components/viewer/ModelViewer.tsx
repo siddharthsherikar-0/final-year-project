@@ -39,6 +39,7 @@ if (import.meta.env.DEV && typeof window !== 'undefined') {
 
 interface ModelViewerProps {
   modelUrl: string;
+  modelId?: string;
   modelName?: string;
   className?: string;
 /**
@@ -64,6 +65,7 @@ interface CreatedState {
 
 export function ModelViewer({
   modelUrl,
+  modelId,
   modelName,
   className = '',
   layout = 'embedded',
@@ -442,7 +444,7 @@ const isEditor = layout === 'editor';
     >
 {layout === 'editor' ? (
         <EditorWorkspace
-          toolbar={<EditorToolbar />}
+          toolbar={<EditorToolbar source={{ modelId: modelId ?? null, modelName: modelName ?? null, fileUrl: modelUrl }} />}
           hierarchy={<SceneHierarchy />}
           status={<EditorStatusBar />}
           viewport={viewport}

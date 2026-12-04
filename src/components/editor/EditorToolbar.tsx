@@ -28,7 +28,7 @@ function isTypingTarget(target: EventTarget | null): boolean {
   return tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || element.isContentEditable === true;
 }
 
-export function EditorToolbar() {
+export function EditorToolbar({ source = null }: { source?: import('@/editor/projects/projectFormat').ProjectDocument['source'] }) {
   const transformMode = useEditorStore((s) => s.transformMode);
   const setTransformMode = useEditorStore((s) => s.setTransformMode);
   const transformSpace = useEditorStore((s) => s.transformSpace);
@@ -205,7 +205,7 @@ const panelOpen = useViewerStore((s) => s.panelOpen);
         ) : null}
       </div>
 
-<ProjectMenu />
+<ProjectMenu source={source} />
       <PrimitiveMenu />
     </div>
   );

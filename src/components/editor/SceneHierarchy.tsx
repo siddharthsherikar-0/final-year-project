@@ -45,6 +45,7 @@ function HierarchyRow({ node, depth }: RowProps) {
       // Rebuild so nested visibility stays consistent with the scene graph.
       useEditorStore.getState().setTree(buildSceneTree(working.root, working.registry));
       useEditorStore.getState().setModified(true);
+      useEditorStore.getState().setDirty(true);
     },
     [node.id],
   );

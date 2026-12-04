@@ -87,9 +87,30 @@ export interface EditorState {
   projectName: string | null;
   /** True while the scene holds edits that are not in the saved document. */
   isDirty: boolean;
+  /**
+   * Monotonic content revision.
+   *
+   * A save captures this before it starts and only clears the dirty flag when
+   * the value is unchanged when it finishes. An edit made while the document is
+   * being written therefore remains dirty, instead of being reported as saved.
+   * Every edit bumps it; so do a project open and an editor reset.
+   */
+  contentRevision: number;
+  /**
+   * Identity of the scene the revisions belong to.
+   *
+   * A save that finishes after the user has opened another project (or reset the
+   * editor) must not write that older save's project id/name into the new
+   * scene's state. Edits bump `contentRevision`; replacing the scene bumps this.
+   */
+  sceneSession: number;
   setProjectId: (id: string | null) => void;
   setProjectName: (name: string | null) => void;
   setDirty: (dirty: boolean) => void;
+  /** Invalidates in-flight saves without changing anything else. */
+  bumpRevision: () => void;
+  /** Marks a wholesale scene replacement (project open / reset). */
+  beginSceneSession: () => void;
   /** Short feedback line (operation result or refusal reason). */
   notice: string | null;
 
@@ -167,6 +188,8 @@ transformEpoch: 0,
   projectId: null,
   projectName: null,
   isDirty: false,
+  contentRevision: 0,
+  sceneSession: 0,
 
   setTree: (tree) => set({ tree }),
 
@@ -241,10 +264,16 @@ setModified: (isModified) => set({ isModified }),
   setHistoryState: (history) => set({ history }),
   setProjectId: (projectId) => set({ projectId }),
   setProjectName: (projectName) => set({ projectName }),
-  setDirty: (isDirty) => set({ isDirty }),
+  // Dirty is a statement about unsaved CONTENT, so setting it true is an edit.
+  // Setting it false is a save/load acknowledgement and must not look like one.
+  setDirty: (isDirty) =>
+    set((s) => (isDirty ? { isDirty, contentRevision: s.contentRevision + 1 } : { isDirty })),
+  bumpRevision: () => set((s) => ({ contentRevision: s.contentRevision + 1 })),
+  beginSceneSession: () =>
+    set((s) => ({ sceneSession: s.sceneSession + 1, contentRevision: s.contentRevision + 1 })),
 
   resetEditor: () =>
-    set({
+    set((s) => ({
       selectedIds: EMPTY_SELECTION,
       hoveredId: null,
       tree: null,
@@ -253,18 +282,22 @@ setModified: (isModified) => set({ isModified }),
       snapEnabled: false,
       hierarchyOpen: true,
       primitiveMenuOpen: false,
-transformEpoch: 0,
+      transformEpoch: 0,
       geometryEpoch: 0,
       materialEpoch: 0,
       activeMaterialSlot: 0,
       sharedMaterialEditing: false,
       isModified: false,
       notice: null,
-history: EMPTY_HISTORY,
+      history: EMPTY_HISTORY,
       projectId: null,
       projectName: null,
       isDirty: false,
-    }),
+      // A pending save from the previous scene must not clear this scene's dirty
+      // flag or repopulate its project id.
+      contentRevision: s.contentRevision + 1,
+      sceneSession: s.sceneSession + 1,
+    })),
 }));
 
 

@@ -186,6 +186,7 @@ it('toggles visibility on the live object and republishes the tree', () => {
     fireEvent.click(within(row).getByRole('button', { name: /^Hide / }));
 
     expect(object?.visible).toBe(false);
+    expect(useEditorStore.getState().isDirty).toBe(true);
     // Only that mesh changed: its parent group and its sibling stay visible.
     expect(object?.parent?.visible).toBe(true);
     expect(nodeVisible(useEditorStore.getState().tree?.[0]?.children?.[1]?.id ?? '')).toBe(true);

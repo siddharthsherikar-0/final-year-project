@@ -24,6 +24,22 @@ interface ModelMeshProps {
   selectable?: boolean;
 }
 
+/**
+ * Scenes whose whole-scene disposal left a failed resource tracked.
+ *
+ * `working.dispose()` is resumable, but effect cleanup is the last point that
+ * owns the scene. Keep failed scenes reachable and retry at the next viewer
+ * lifecycle boundary instead of losing their ownership sets to GC.
+ */
+const deferredSceneDisposals = new Set<WorkingScene>();
+
+function retryDeferredSceneDisposals(): void {
+  for (const scene of [...deferredSceneDisposals]) {
+    scene.dispose();
+    if (scene.disposed) deferredSceneDisposals.delete(scene);
+  }
+}
+
 export function ModelMesh({ modelUrl, onReady, selectable = false }: ModelMeshProps) {
   // `useModelLoader` already hands back a SkeletonUtils clone of the cached
   // GLTF. The working scene wraps that in an ownership layer: the node tree is
@@ -85,6 +101,11 @@ export function ModelMesh({ modelUrl, onReady, selectable = false }: ModelMeshPr
   // Publish the working scene, build the serialisable hierarchy, and on
   // teardown dispose ONLY the resources this scene owns.
   useEffect(() => {
+    // A previous viewer may have failed to dispose a resource. Retry now that
+    // a new lifecycle has started; `dispose()` keeps any still-failing
+    // resources tracked, so this is safe to repeat.
+    retryDeferredSceneDisposals();
+
     setEditorWorkingScene(working);
     useEditorStore.getState().setTree(buildSceneTree(working.root, working.registry));
     // History is scene-scoped: its ids belong to THIS working scene. Carrying it
@@ -97,8 +118,13 @@ export function ModelMesh({ modelUrl, onReady, selectable = false }: ModelMeshPr
       useEditorStore.getState().setTree(null);
       useEditorStore.getState().clearSelection();
       // Disposes owned materials/geometries only; cached source resources and
-      // any other viewer of this URL are untouched.
+      // any other viewer of this URL are untouched. A partial failure leaves
+      // the scene queued so the next lifecycle can retry it.
       working.dispose();
+      if (!working.disposed) {
+        deferredSceneDisposals.add(working);
+        retryDeferredSceneDisposals();
+      }
     };
   }, [working]);
 

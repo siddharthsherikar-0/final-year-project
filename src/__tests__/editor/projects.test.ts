@@ -12,6 +12,8 @@ import {
   isProjectDocument,
   safeFileName,
   validateProjectDocument,
+  type ProjectMaterial,
+  type ProjectNode,
 } from '@/editor/projects/projectFormat';
 import { serialiseWorkingScene, restoreMaterials } from '@/editor/projects/projectSerializer';
 import { buildExportRoot, exportSceneToGlb } from '@/editor/projects/glbExport';
@@ -40,6 +42,32 @@ function scene(): WorkingScene {
   sphere.name = 'Sphere';
   root.add(box, sphere);
   return createWorkingScene(root, { idPrefix: 'p' });
+}
+
+function projectNode(overrides: Partial<ProjectNode> = {}): ProjectNode {
+  return {
+    id: 'legacy-node',
+    kind: 'group',
+    name: 'Node',
+    visible: true,
+    position: [0, 0, 0],
+    quaternion: [0, 0, 0, 1],
+    scale: [1, 1, 1],
+    index: 0,
+    children: [],
+    ...overrides,
+  };
+}
+
+function projectMaterial(overrides: Partial<ProjectMaterial> = {}): ProjectMaterial {
+  return {
+    key: 'mat-1',
+    name: 'Material',
+    type: 'MeshStandardMaterial',
+    origin: 'editor',
+    color: '#ffffff',
+    ...overrides,
+  };
 }
 
 beforeEach(() => {
@@ -75,6 +103,108 @@ describe('project format', () => {
   it('accepts a document written by this version', () => {
     const result = validateProjectDocument(emptyProjectDocument('id-3', 'Current'));
     expect(result.ok).toBe(true);
+  });
+
+  it('rejects a null top-level node', () => {
+    const document = emptyProjectDocument('null-node', 'Null node');
+    (document as unknown as { nodes: unknown[] }).nodes = [null];
+
+    expect(isProjectDocument(document)).toBe(false);
+    const result = validateProjectDocument(document);
+    expect(result.ok).toBe(false);
+    if (!result.ok) expect(result.error).toMatch(/nodes\[0\].*node object/i);
+  });
+
+  it('rejects null and malformed nested children recursively', () => {
+    const nullChild = projectNode({ stableId: 'u:null-child' });
+    (nullChild.children as unknown[]).push(null);
+
+    const malformedChild = projectNode({ stableId: 'u:bad-child' });
+    malformedChild.position = ['x', 0, 0] as unknown as ProjectNode['position'];
+    const parent = projectNode({ stableId: 'u:bad-parent', children: [malformedChild] });
+
+    const withNull = emptyProjectDocument('null-child', 'Null child');
+    withNull.nodes = [nullChild];
+    expect(validateProjectDocument(withNull).ok).toBe(false);
+
+    const withMalformed = emptyProjectDocument('bad-child', 'Bad child');
+    withMalformed.nodes = [parent];
+    const result = validateProjectDocument(withMalformed);
+    expect(result.ok).toBe(false);
+    if (!result.ok) expect(result.error).toMatch(/children\[0\].*position/i);
+  });
+
+  it('rejects malformed material and texture references before restore', () => {
+    const material = projectMaterial();
+    const missingMaterialRef = projectNode({
+      stableId: 'u:missing-material',
+      kind: 'mesh',
+      materials: [{ ...material, key: 'not-in-table' }],
+    });
+    const missingMaterialDoc = emptyProjectDocument('missing-material', 'Missing material');
+    missingMaterialDoc.materials = { 'mat-1': material };
+    missingMaterialDoc.nodes = [missingMaterialRef];
+
+    const missingMaterialResult = validateProjectDocument(missingMaterialDoc);
+    expect(missingMaterialResult.ok).toBe(false);
+    if (!missingMaterialResult.ok) {
+      expect(missingMaterialResult.error).toMatch(/not-in-table/);
+    }
+
+    const texturedMaterial = projectMaterial({ textures: { map: 'tex-missing' } });
+    const missingTextureDoc = emptyProjectDocument('missing-texture-format', 'Missing texture');
+    missingTextureDoc.materials = { 'mat-1': texturedMaterial };
+    missingTextureDoc.nodes = [
+      projectNode({
+        stableId: 'u:missing-texture',
+        kind: 'mesh',
+        materials: [texturedMaterial],
+      }),
+    ];
+
+    const missingTextureResult = validateProjectDocument(missingTextureDoc);
+    expect(missingTextureResult.ok).toBe(false);
+    if (!missingTextureResult.ok) {
+      expect(missingTextureResult.error).toMatch(/tex-missing/);
+    }
+  });
+
+  it('rejects malformed node identities and material table keys', () => {
+    const badIdentity = emptyProjectDocument('bad-identity', 'Bad identity');
+    badIdentity.nodes = [projectNode({ stableId: 'not-a-stable-id' })];
+    expect(validateProjectDocument(badIdentity).ok).toBe(false);
+
+    const badTableKey = emptyProjectDocument('bad-table-key', 'Bad table key');
+    badTableKey.materials = { 'mat-1': projectMaterial({ key: 'mat-2' }) };
+    expect(validateProjectDocument(badTableKey).ok).toBe(false);
+
+    const duplicateIdentity = emptyProjectDocument('duplicate-identity', 'Duplicate identity');
+    duplicateIdentity.nodes = [
+      projectNode({ stableId: 'u:same' }),
+      projectNode({ stableId: 'u:same' }),
+    ];
+    expect(validateProjectDocument(duplicateIdentity).ok).toBe(false);
+  });
+
+  it('requires a stable id on every v2 node while keeping v1 readable', () => {
+    const v2 = emptyProjectDocument('missing-stable', 'Missing stable');
+    v2.nodes = [
+      projectNode({
+        stableId: 'u:parent',
+        children: [projectNode({ name: 'Child without identity' })],
+      }),
+    ];
+
+    const rejected = validateProjectDocument(v2);
+    expect(rejected.ok).toBe(false);
+    if (!rejected.ok) {
+      expect(rejected.error).toMatch(/children\[0\].*stableId is required/i);
+    }
+
+    // v1 predates stable ids, so the same tree is still a valid legacy
+    // document and may use the path/registry fallback at restore time.
+    const v1 = { ...v2, formatVersion: 1 };
+    expect(validateProjectDocument(v1).ok).toBe(true);
   });
 
   it('builds a filesystem-safe export name', () => {
@@ -140,12 +270,13 @@ describe('scene serialisation', () => {
 
 describe('material restore', () => {
   it('rebuilds a material of the saved class with its values', () => {
-    const materials = restoreMaterials(
+    const result = restoreMaterials(
       {
         'mat-1': {
           key: 'mat-1',
           name: 'Painted',
           type: 'MeshStandardMaterial',
+          origin: 'editor',
           color: '#ff8800',
           roughness: 0.35,
           metalness: 0.65,
@@ -154,10 +285,12 @@ describe('material restore', () => {
           depthWrite: true,
         },
       },
-      { resolve: () => null },
+      { resolveTexture: () => null },
     );
 
-    const material = materials.get('mat-1') as MeshStandardMaterial;
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    const material = result.materials.get('mat-1')?.material as MeshStandardMaterial;
     expect(material).toBeTruthy();
     expect(material.type).toBe('MeshStandardMaterial');
     expect(material.name).toBe('Painted');
@@ -167,28 +300,35 @@ describe('material restore', () => {
     expect(color.toLowerCase()).toBe('ff8800');
   });
 
-  it('falls back to a standard material for an unknown class', () => {
-    const materials = restoreMaterials(
+  it('refuses an unknown material class instead of silently changing it', () => {
+    const result = restoreMaterials(
       { 'mat-2': { key: 'mat-2', name: 'Odd', type: 'SomeFutureMaterial' } },
-      { resolve: () => null },
+      { resolveTexture: () => null },
     );
-    expect((materials.get('mat-2') as MeshStandardMaterial).type).toBe('MeshStandardMaterial');
+
+    expect(result.ok).toBe(false);
+    if (result.ok) return;
+    expect(result.error).toMatch(/Unsupported material class/);
+    expect(result.error).toMatch(/SomeFutureMaterial/);
   });
 
-  it('leaves a slot empty when its texture cannot be resolved', () => {
-    const materials = restoreMaterials(
+  it('refuses a missing required texture instead of leaving a silent hole', () => {
+    const result = restoreMaterials(
       {
         'mat-3': {
           key: 'mat-3',
           name: 'Textured',
           type: 'MeshStandardMaterial',
+          origin: 'editor',
           textures: { map: 'tex-missing' },
         },
       },
-      { resolve: () => null },
+      { resolveTexture: () => null },
     );
-    const material = materials.get('mat-3') as MeshStandardMaterial;
-    expect(material.map).toBeNull();
+
+    expect(result.ok).toBe(false);
+    if (result.ok) return;
+    expect(result.error).toMatch(/tex-missing/);
   });
 });
 

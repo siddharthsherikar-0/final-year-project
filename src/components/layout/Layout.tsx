@@ -1,7 +1,9 @@
 import { useEffect } from 'react';
-import { Outlet, useLocation } from 'react-router-dom';
-import { Header } from './Header';
-import { Footer } from './Footer';
+import { Outlet, useLocation, useNavigationType } from 'react-router-dom';
+import { AppShell } from './AppShell';
+import { MarketingShell } from './MarketingShell';
+import { StudioShell } from './StudioShell';
+import { shellForPath } from './shells';
 import { useAuthStore } from '@/stores/useAuthStore';
 import { useFavoriteStore } from '@/stores/useFavoriteStore';
 
@@ -11,6 +13,8 @@ export function Layout() {
   const restoreUser = useAuthStore((s) => s.restoreUser);
   const fetchFavorites = useFavoriteStore((s) => s.fetchFavorites);
   const location = useLocation();
+  const navigationType = useNavigationType();
+  const shell = shellForPath(location.pathname);
 
   useEffect(() => {
     if (isAuthenticated) {
@@ -30,13 +34,23 @@ export function Layout() {
     if (target) target.scrollIntoView();
   }, [location.hash, location.pathname]);
 
-  return (
-    <div className="flex min-h-screen flex-col">
-      <Header />
-      <main className="flex-1">
-        <Outlet />
-      </main>
-      <Footer />
-    </div>
-  );
+  // A new page starts at its top. Back/forward is the browser's business: on
+  // POP we leave the restored scroll position alone.
+  useEffect(() => {
+    if (location.hash) return;
+    if (navigationType === 'POP') return;
+    window.scrollTo(0, 0);
+  }, [location.pathname, location.hash, navigationType]);
+
+  const page = <Outlet />;
+
+  if (shell === 'studio') {
+    return <StudioShell>{page}</StudioShell>;
+  }
+
+  if (shell === 'app') {
+    return <AppShell>{page}</AppShell>;
+  }
+
+  return <MarketingShell>{page}</MarketingShell>;
 }
